@@ -54,6 +54,9 @@ def default_tuning(kind: str, p: Truck) -> Tuning:
         nx = 2 + len(p.trailers)
         Q = np.diag([1.0] + [100.0] * (nx - 1))  # weigh the angles 100 times more
         return Tuning(N=30, Q=Q, R=np.eye(1))
+    if kind == "tube":
+        nx = 2 + len(p.trailers)
+        return Tuning(N=40, Q=np.eye(nx), R=np.eye(1), angle_lim=np.deg2rad(15.0))
     raise NotImplementedError
 
 
@@ -220,7 +223,21 @@ def tube_setup(
     terminal = default_tuning("linear", p)
     K, K_e = lqr(A, B, terminal.Q, terminal.R), lqr(A, B, tuning.Q, tuning.R)
     # TODO: E (robust_error_set of A + B K_e in the directions of X and of +-K_e), X_tilde = X - E, u_tilde = u_max - max over e in E of |K_e e|, and Xf_tilde: maximal invariant set of A + B K in X_tilde and |K z| <= u_tilde
-    raise NotImplementedError('TODO: E (robust_error_set of A + B K_e in the directions of X and of +-K_e), X_tilde = X - E, u_tilde = u_max - max over e in E of |K_e e|, and Xf_tilde: maximal invariant set of A + B K in X_tilde and |K z| <= u_tilde')
+    E = robust_error_set(A + B @ K_e, W, np.vstack([X.A, K_e, -K_e]))
+
+    # tightened constraints: X_tilde = X - E and u_tilde = u_max - max over E of |K_e e|
+    X_tilde = tighten(X, E)
+    empty = X_tilde.is_empty() if callable(X_tilde.is_empty) else X_tilde.is_empty
+    if empty:
+        raise ValueError("X_tilde is empty: E is too large for this tuning")
+    u_tilde = p.u_max - max(lp_max(K_e[0], E.A, E.b), lp_max(-K_e[0], E.A, E.b))
+    if u_tilde <= 0:
+        raise ValueError(f"u_tilde = {u_tilde:.4f} <= 0: E is too large for this tuning")
+
+    # terminal set: maximal invariant set of A + B K in X_tilde and |K z| <= u_tilde
+    X_K = Polyhedron.from_Hrep(np.vstack([X_tilde.A, K, -K]), np.r_[X_tilde.b, u_tilde, u_tilde])
+    Xf_tilde = max_invariant_set(A + B @ K, X_K)
+    return TubeSetup(A, B, K, K_e, W, E, X_tilde, u_tilde, Xf_tilde)
 
 
 def align(theta: float) -> tuple[float, float]:
@@ -291,7 +308,17 @@ class TubeFilter:
         Z, V = cp.Variable((N + 1, nx), name="z"), cp.Variable((N, 1), name="v")
         x0, u_D = cp.Parameter(nx, name="x0"), cp.Parameter(name="u_D")
         # TODO: tube MPC: x_0 - z_0 in E, z_k in X_tilde, z_N in Xf_tilde, |v_k| <= u_tilde, applied input u_0 = v_0 + K_e (x_0 - z_0)
-        raise NotImplementedError('TODO: tube MPC: x_0 - z_0 in E, z_k in X_tilde, z_N in Xf_tilde, |v_k| <= u_tilde, applied input u_0 = v_0 + K_e (x_0 - z_0)')
+        constraints = [
+            tube.E.A @ (x0 - Z[0]) <= tube.E.b,  # x(t) - z_0 in E
+            Z[1:].T == tube.A @ Z[:-1].T + tube.B @ V.T,  # z_{k+1} = A z_k + B v_k
+            tube.X_tilde.A @ Z[:N].T <= tube.X_tilde.b[:, None],  # z_k in X_tilde, k = 0..N-1
+            tube.Xf_tilde.A @ Z[N] <= tube.Xf_tilde.b,  # z_N in Xf_tilde
+            cp.abs(V) <= tube.u_tilde,  # |v_k| <= u_tilde
+        ]
+        # cost on the applied input u_0 = v_0 + K_e (x(t) - z_0)
+        u0 = V[0, 0] + tube.K_e[0] @ (x0 - Z[0])
+        cost = cp.square(u0 - u_D) + EPS * cp.sum_squares(V)
+        
         self.Z, self.V, self.x0, self.u_D = Z, V, x0, u_D
         self.problem = cp.Problem(cp.Minimize(cost), constraints)
         self.spread = np.array([lp_max(e, tube.E.A, tube.E.b) for e in np.eye(nx)])  # E is symmetric
