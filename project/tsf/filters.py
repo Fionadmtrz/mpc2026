@@ -56,7 +56,8 @@ def default_tuning(kind: str, p: Truck) -> Tuning:
         return Tuning(N=30, Q=Q, R=np.eye(1))
     if kind == "tube":
         nx = 2 + len(p.trailers)
-        return Tuning(N=40, Q=np.eye(nx), R=np.eye(1), angle_lim=np.deg2rad(15.0))
+        Q = np.diag([1.0] + [100.0] * (nx - 1))  # weights of the ancillary gain K_e
+        return Tuning(N=40, Q=Q, R=30.0 * np.eye(1), angle_lim=np.deg2rad(22.0))
     raise NotImplementedError
 
 
@@ -318,7 +319,7 @@ class TubeFilter:
         # cost on the applied input u_0 = v_0 + K_e (x(t) - z_0)
         u0 = V[0, 0] + tube.K_e[0] @ (x0 - Z[0])
         cost = cp.square(u0 - u_D) + EPS * cp.sum_squares(V)
-        
+
         self.Z, self.V, self.x0, self.u_D = Z, V, x0, u_D
         self.problem = cp.Problem(cp.Minimize(cost), constraints)
         self.spread = np.array([lp_max(e, tube.E.A, tube.E.b) for e in np.eye(nx)])  # E is symmetric
