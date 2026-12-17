@@ -52,7 +52,8 @@ def default_tuning(kind: str, p: Truck) -> Tuning:
     # TODO: horizon N, LQR weights Q (3 x 3) and R (1 x 1), and angle_lim (tube and nonlinear filters) of each filter
     if kind == "linear":
         nx = 2 + len(p.trailers)
-        return Tuning(N=20, Q=np.eye(nx), R=np.eye(1))
+        Q = np.diag([1.0] + [100.0] * (nx - 1))  # weigh the angles 100 times more
+        return Tuning(N=30, Q=Q, R=np.eye(1))
     raise NotImplementedError
 
 
